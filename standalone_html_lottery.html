@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NHL-Style Fantasy Football Lottery</title>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', sans-serif;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useMemo } = React;
+
+        const NHLLotterySimulator = () => {
+            const [drawnNumbers, setDrawnNumbers] = useState([]);
+            const [currentNumber, setCurrentNumber] = useState('');
+            const [pickNumber, setPickNumber] = useState(1);
+            const [draftOrder, setDraftOrder] = useState([]);
+            const [showSettings, setShowSettings] = useState(false);
+            const [showInstructions, setShowInstructions] = useState(false);
+            const [numTeams, setNumTeams] = useState(14);
+
+            // Generate proportional lottery odds that decrease smoothly
+            const generateProportionalOdds = (teamCount) => {
+                const combinations = [];
+                
+                // Create a proportional decrease from worst to best team
+                // Using a power curve for realistic distribution
+                
+                let totalPoints = 0;
+                const points = [];
+                
+                // Calculate points for each team (worst team = highest points)
+                for (let i = 0; i < teamCount; i++) {
+                    const teamRank = teamCount - i; // Worst team = highest rank
+                    const point = Math.pow(teamRank, 1.8); // Steeper curve
+                    points.push(point);
+                    totalPoints += point;
+                }
+                
+                // Convert points to combinations out of 1000, ensuring decreasing order
+                let remainingCombinations = 1000;
+                
+                for (let i = 0; i < teamCount; i++) {
+                    if (i === teamCount - 1) {
+                        // Last team gets remaining combinations
+                        combinations.push(remainingCombinations);
+                    } else {
+                        // Calculate ideal combinations for this team
+                        let teamCombinations = Math.floor((points[i] / totalPoints) * 1000);
+                        
+                        // Ensure this team doesn't have more than the previous team
+                        if (i > 0 && teamCombinations >= combinations[i - 1]) {
+                            teamCombinations = Math.max(1, combinations[i - 1] - 1);
+                        }
+                        
+                        // Ensure we don't go negative on remaining combinations
+                        teamCombinations = Math.min(teamCombinations, remainingCombinations - (teamCount - i - 1));
+                        
+                        combinations.push(teamCombinations);
+                        remainingCombinations -= teamCombinations;
+                    }
+                }
+                
+                // Final check: if last team somehow has more than second-to-last, fix it
+                if (combinations[teamCount - 1] >= combinations[teamCount - 2]) {
+                    const excess = combinations[teamCount - 1] - combinations[teamCount - 2] + 1;
+                    combinations[teamCount - 1] = combinations[teamCount - 2] - 1;
+                    combinations[0] += excess; // Give excess back to worst team
+                }
+                
+                return combinations;
+            };
+
+            // Generate proportional odds for different team counts
+            const lotteryOdds = {};
+            for (let i = 10; i <= 20; i++) {
+                lotteryOdds[i] = generateProportionalOdds(i);
+            }
+
+            const generateTeams = (count) => {
+                let combinations = [...lotteryOdds[count]];
+                
+                // Ensure they add up to exactly 1000
+                const total = combinations.reduce((sum, val) => sum + val, 0);
+                if (total !== 1000) {
+                    const difference = 1000 - total;
+                    combinations[combinations.length - 1] += difference; // Add difference to last team
+                }
+                
+                return Array.from({ length: count }, (_, index) => ({
+                    name: `Team ${index + 1}`,
+                    seed: index + 1,
+                    combinations: combinations[index]
+                }));
+            };
+
+            const [teams, setTeams] = useState(generateTeams(14));
+
+            const updateTeamName = (index, newName) => {
+                const updatedTeams = [...teams];
+                updatedTeams[index].name = newName;
+                setTeams(updatedTeams);
+            };
+
+            const updateNumTeams = (newCount) => {
+                setNumTeams(newCount);
+                setTeams(generateTeams(newCount));
+                // Reset lottery if in progress
+                setDrawnNumbers([]);
+                setPickNumber(1);
+                setDraftOrder([]);
+            };
+
+            // Get remaining teams (not yet drafted)
+            const remainingTeams = teams.filter(team => 
+                !draftOrder.some(pick => pick.team === team.name)
+            );
+
+            // Calculate total remaining combinations
+            const totalRemainingCombinations = remainingTeams.reduce((sum, team) => sum + team.combinations, 0);
+
+            // Generate all possible 4-number combinations (1-14)
+            const generateAllCombinations = () => {
+                const combinations = [];
+                for (let a = 1; a <= 14; a++) {
+                    for (let b = a + 1; b <= 14; b++) {
+                        for (let c = b + 1; c <= 14; c++) {
+                            for (let d = c + 1; d <= 14; d++) {
+                                combinations.push([a, b, c, d]);
+                            }
+                        }
+                    }
+                }
+                return combinations;
+            };
+
+            const allCombinations = useMemo(() => generateAllCombinations(), []);
+
+            // Redistribute combinations among remaining teams
+            const redistributeCombinations = () => {
+                if (remainingTeams.length === 0) return {};
+                
+                // Shuffle all combinations for true randomization
+                const shuffledCombinations = [...allCombinations].sort(() => Math.random() - 0.5);
+                
+                const assignments = {};
+                let startIndex = 0;
+                
+                remainingTeams.forEach(team => {
+                    // Calculate this team's share of the 1001 total combinations
+                    const teamShare = Math.round((team.combinations / totalRemainingCombinations) * 1001);
+                    
+                    assignments[team.name] = shuffledCombinations.slice(startIndex, startIndex + teamShare);
+                    startIndex += teamShare;
+                });
+                
+                return assignments;
+            };
+
+            // Get current combination assignments (redistributed only when teams change)
+            const currentAssignments = useMemo(() => redistributeCombinations(), [remainingTeams.length]);
+
+            // Filter combinations based on drawn numbers
+            const getFilteredCombinations = () => {
+                if (drawnNumbers.length === 0) return currentAssignments;
+                
+                const filtered = {};
+                
+                Object.keys(currentAssignments).forEach(teamName => {
+                    filtered[teamName] = currentAssignments[teamName].filter(combo => 
+                        drawnNumbers.every(num => combo.includes(num))
+                    );
+                });
+                
+                return filtered;
+            };
+
+            const filteredCombinations = getFilteredCombinations();
+            const totalRemaining = Object.values(filteredCombinations).reduce((sum, combos) => sum + combos.length, 0);
+
+            // Calculate current odds after filtering
+            const getCurrentOdds = () => {
+                if (totalRemaining === 0) return {};
+                
+                const odds = {};
+                Object.keys(filteredCombinations).forEach(teamName => {
+                    const remaining = filteredCombinations[teamName].length;
+                    odds[teamName] = ((remaining / totalRemaining) * 100).toFixed(1);
+                });
+                
+                return odds;
+            };
+
+            const currentOdds = getCurrentOdds();
+
+            const addNumber = () => {
+                const num = parseInt(currentNumber);
+                if (num >= 1 && num <= 14 && !drawnNumbers.includes(num)) {
+                    setDrawnNumbers([...drawnNumbers, num]);
+                    setCurrentNumber('');
+                }
+            };
+
+            const findWinner = () => {
+                if (drawnNumbers.length !== 4) return;
+                
+                const sortedDrawn = [...drawnNumbers].sort((a, b) => a - b);
+                
+                // Find which team has this exact combination
+                for (const teamName of Object.keys(filteredCombinations)) {
+                    const hasCombo = filteredCombinations[teamName].some(combo => 
+                        combo.length === 4 && combo.every((num, idx) => num === sortedDrawn[idx])
+                    );
+                    
+                    if (hasCombo) {
+                        setDraftOrder([...draftOrder, { team: teamName, pick: pickNumber }]);
+                        setPickNumber(pickNumber + 1);
+                        setDrawnNumbers([]);
+                        return;
+                    }
+                }
+                
+                // If no winner found (shouldn't happen), pick random team
+                if (remainingTeams.length > 0) {
+                    const randomTeam = remainingTeams[Math.floor(Math.random() * remainingTeams.length)];
+                    setDraftOrder([...draftOrder, { team: randomTeam.name, pick: pickNumber }]);
+                    setPickNumber(pickNumber + 1);
+                    setDrawnNumbers([]);
+                }
+            };
+
+            const reset = () => {
+                setDrawnNumbers([]);
+                setCurrentNumber('');
+                setPickNumber(1);
+                setDraftOrder([]);
+            };
+
+            return (
+                <div className="max-w-6xl mx-auto p-6 bg-gray-100 min-h-screen">
+                    <h1 className="text-3xl font-bold text-center mb-8">NHL-Style Fantasy Football Lottery</h1>
+                    
+                    <div className="mb-4 text-center space-x-2">
+                        <button
+                            onClick={() => setShowSettings(!showSettings)}
+                            className="bg-purple-500 text-white px-4 py-2 rounded hover:bg-purple-600"
+                        >
+                            {showSettings ? 'Hide Settings' : 'Customize Team Names'}
+                        </button>
+                        <button
+                            onClick={() => setShowInstructions(!showInstructions)}
+                            className="bg-blue-500 text-white px-4 py-2 rounded hover:bg-blue-600 inline-flex items-center gap-1"
+                        >
+                            <span className="text-sm font-bold border border-white rounded-full w-5 h-5 flex items-center justify-center">i</span>
+                            Instructions
+                        </button>
+                    </div>
+
+                    {showInstructions && (
+                        <div className="mb-6 bg-blue-50 p-6 rounded-lg shadow border-l-4 border-blue-500">
+                            <h2 className="text-xl font-semibold mb-4 text-blue-800">📋 How to Use the NHL Lottery</h2>
+                            
+                            <div className="space-y-4 text-gray-700">
+                                <div>
+                                    <h3 className="font-semibold text-blue-700 mb-2">🏒 What is this?</h3>
+                                    <p>This simulates the NHL draft lottery system for your fantasy league! Teams with worse records get better odds at higher draft picks.</p>
+                                </div>
+
+                                <div>
+                                    <h3 className="font-semibold text-blue-700 mb-2">⚙️ Setup (One-time):</h3>
+                                    <ul className="list-disc ml-6 space-y-1">
+                                        <li>Click <strong>"Customize Team Names"</strong> to set your league size (10-20 teams)</li>
+                                        <li>Rename teams to match your league members</li>
+                                        <li>Teams are ordered by last season's performance (Team 1 = worst record = best lottery odds)</li>
+                                    </ul>
+                                </div>
+
+                                <div>
+                                    <h3 className="font-semibold text-blue-700 mb-2">🎲 Running the Lottery:</h3>
+                                    <ul className="list-disc ml-6 space-y-1">
+                                        <li>For each draft pick, draw <strong>4 numbers between 1-14</strong></li>
+                                        <li>Type each number in the box and press <strong>Enter</strong> (or click "Add Number")</li>
+                                        <li>Watch the odds update in real-time as combinations are eliminated</li>
+                                        <li>After 4 numbers, click <strong>"Find Winner!"</strong> to see who gets that pick</li>
+                                        <li>Repeat for all remaining picks until everyone has a draft position</li>
+                                    </ul>
+                                </div>
+
+                                <div>
+                                    <h3 className="font-semibold text-blue-700 mb-2">💡 Tips:</h3>
+                                    <ul className="list-disc ml-6 space-y-1">
+                                        <li>Use physical lottery balls, random number generator, or any fair method for drawing numbers</li>
+                                        <li>You can use the same 4 numbers multiple times across different picks</li>
+                                        <li>The lottery automatically redistributes odds after each pick for maximum fairness</li>
+                                    </ul>
+                                </div>
+
+                                <div className="bg-blue-100 p-3 rounded">
+                                    <p className="text-sm"><strong>Example:</strong> Draw numbers 7, 12, 3, 14 → Click "Find Winner!" → Team gets assigned their draft position → Move to next pick!</p>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {showSettings && (
+                        <div className="mb-6 bg-white p-6 rounded-lg shadow">
+                            <h2 className="text-xl font-semibold mb-4">League Settings</h2>
+                            
+                            <div className="mb-6">
+                                <label className="block text-sm font-medium mb-2">Number of Teams:</label>
+                                <select
+                                    value={numTeams}
+                                    onChange={(e) => updateNumTeams(parseInt(e.target.value))}
+                                    className="border p-2 rounded"
+                                >
+                                    {Array.from({ length: 11 }, (_, i) => i + 10).map(count => (
+                                        <option key={count} value={count}>{count} Teams</option>
+                                    ))}
+                                </select>
+                                <p className="text-xs text-gray-500 mt-1">
+                                    Changing this will reset the current lottery
+                                </p>
+                            </div>
+
+                            <h3 className="text-lg font-semibold mb-3">Team Names & Odds:</h3>
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                                {teams.map((team, index) => (
+                                    <div key={index} className="flex items-center space-x-2">
+                                        <span className="text-sm font-medium w-8">#{team.seed}</span>
+                                        <input
+                                            type="text"
+                                            value={team.name}
+                                            onChange={(e) => updateTeamName(index, e.target.value)}
+                                            className="border p-2 rounded flex-1 text-sm"
+                                            placeholder={`Team ${index + 1}`}
+                                        />
+                                        <span className="text-xs text-gray-500 w-12 text-right">
+                                            {((team.combinations/1000)*100).toFixed(1)}%
+                                        </span>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+                    
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                        {/* Drawing Interface */}
+                        <div className="bg-white p-6 rounded-lg shadow">
+                            <h2 className="text-xl font-semibold mb-4">Pick #{pickNumber} Drawing</h2>
+                            
+                            <div className="mb-4">
+                                <div className="flex gap-2 mb-2">
+                                    <input
+                                        type="number"
+                                        min="1"
+                                        max="14"
+                                        value={currentNumber}
+                                        onChange={(e) => setCurrentNumber(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                                addNumber();
+                                            }
+                                        }}
+                                        placeholder="Enter number (1-14)"
+                                        className="border p-2 rounded flex-1"
+                                    />
+                                    <button
+                                        onClick={addNumber}
+                                        disabled={remainingTeams.length === 0}
+                                        className="bg-blue-500 text-white px-4 py-2 rounded hover:bg-blue-600 disabled:bg-gray-400"
+                                    >
+                                        Add Number
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div className="mb-4">
+                                <h3 className="font-semibold mb-2">Drawn Numbers:</h3>
+                                <div className="flex gap-2">
+                                    {drawnNumbers.map((num, idx) => (
+                                        <span key={idx} className="bg-blue-100 px-3 py-1 rounded">
+                                            {num}
+                                        </span>
+                                    ))}
+                                    {Array.from({length: 4 - drawnNumbers.length}, (_, idx) => (
+                                        <span key={idx} className="bg-gray-200 px-3 py-1 rounded">?</span>
+                                    ))}
+                                </div>
+                            </div>
+
+                            {drawnNumbers.length === 4 && remainingTeams.length > 0 && (
+                                <button
+                                    onClick={findWinner}
+                                    className="w-full bg-green-500 text-white py-2 rounded hover:bg-green-600"
+                                >
+                                    Find Winner!
+                                </button>
+                            )}
+
+                            <button
+                                onClick={reset}
+                                className="w-full mt-2 bg-gray-500 text-white py-2 rounded hover:bg-gray-600"
+                            >
+                                Reset Lottery
+                            </button>
+
+                            {remainingTeams.length === 0 && (
+                                <div className="mt-4 p-4 bg-green-100 rounded text-center">
+                                    <h3 className="font-bold text-green-800">Lottery Complete!</h3>
+                                    <p className="text-green-700">All teams have been assigned draft positions.</p>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Current Odds */}
+                        <div className="bg-white p-6 rounded-lg shadow">
+                            <h2 className="text-xl font-semibold mb-4">
+                                Current Odds ({remainingTeams.length} teams remaining)
+                            </h2>
+                            <div className="space-y-2">
+                                {remainingTeams.map(team => {
+                                    const remaining = filteredCombinations[team.name]?.length || 0;
+                                    const odds = currentOdds[team.name] || '0.0';
+                                    const originalOdds = ((team.combinations / 1000) * 100).toFixed(1);
+                                    
+                                    return (
+                                        <div key={team.name} className="flex justify-between items-center p-2 border-b">
+                                            <span className="font-medium">{team.name}</span>
+                                            <div className="text-right">
+                                                <div className="text-sm text-gray-600">
+                                                    {remaining} combinations ({odds}%)
+                                                </div>
+                                                <div className="text-xs text-gray-400">
+                                                    Original: {originalOdds}%
+                                                </div>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Draft Order */}
+                    {draftOrder.length > 0 && (
+                        <div className="mt-6 bg-white p-6 rounded-lg shadow">
+                            <h2 className="text-xl font-semibold mb-4">Draft Order</h2>
+                            <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                                {draftOrder
+                                    .sort((a, b) => a.pick - b.pick)
+                                    .map((pick, idx) => (
+                                        <div key={idx} className="flex justify-between p-2 bg-green-50 rounded">
+                                            <span className="font-medium">#{pick.pick}</span>
+                                            <span className="font-bold">{pick.team}</span>
+                                        </div>
+                                    ))}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        ReactDOM.render(<NHLLotterySimulator />, document.getElementById('root'));
+    </script>
+</body>
+</html>
